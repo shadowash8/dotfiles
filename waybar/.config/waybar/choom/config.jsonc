@@ -79,7 +79,7 @@
     "format-ethernet": "LAN",
     "format-disconnected": "OFF",
     "tooltip-format-wifi": "{essid}",
-    "on-click": "ghostty -e impala"
+    "on-click": "kitty impala"
   },
 
   "tray": {
