@@ -1,58 +1,108 @@
 #!/bin/bash
 
-# Dependencies: brightnessctl, wireplumber, libnotify, slock
+# Dependencies: brightnessctl, wireplumber, libnotify, slock (optional: swayosd)
+
+is_swayosd_running() {
+    pgrep -x swayosd-server > /dev/null
+}
+
+# Run swayosd-client with a 0.5s timeout; auto-restart server & trigger fallback if stuck
+run_swayosd() {
+    is_swayosd_running || return 1
+    if timeout 0.5s swayosd-client "$@"; then
+        return 0
+    else
+        pkill -9 -x swayosd-server 2>/dev/null
+        (nohup swayosd-server >/dev/null 2>&1 &)
+        return 1
+    fi
+}
 
 # Function to handle Brightness
 brightness() {
-    # Get current value BEFORE changing it (e.g., 5)
-    local current_val=$(brightnessctl -m | cut -d, -f4 | tr -d '%')
-    
-    # Check if we are trying to decrease ($2 contains '-')
-    if [[ "$2" == *"-"* ]]; then
-        # Extract the number from the argument (e.g., "5%-" becomes "5")
-        local step=$(echo "$2" | tr -d '%-')
-        # Calculate what the new value WOULD be
-        local target=$((current_val - step))
-        
-        # SAFETY CHECK: If the target drops below 1%, force it to lock at 1%
+    local arg="$2"
+    local step
+    step=$(echo "$arg" | tr -dc '0-9')
+
+    # Get current value BEFORE changing it
+    local current_val
+    current_val=$(brightnessctl -m | cut -d, -f4 | tr -d '%')
+
+    # SAFETY CHECK: Prevent dropping below 1% when decreasing
+    if [[ "$arg" == *"-"* || "$arg" == "lower" ]]; then
+        local target=$((current_val - ${step:-5}))
         if [ "$target" -lt 1 ]; then
-            brightnessctl set 1% > /dev/null
-            current_val=1
-            
-            # Send notification and exit function early without dropping to 0
-            notify-send -h string:x-dunst-stack-tag:bri -h int:value:"$current_val" "Brightness: $current_val%"
+            if ! run_swayosd --brightness 1; then
+                brightnessctl set 1% > /dev/null
+                notify-send -h string:x-dunst-stack-tag:bri -h int:value:1 "Brightness: 1%"
+            fi
             return
         fi
     fi
 
-    # If it's safe to change (or if we are increasing), execute standard change
-    brightnessctl set "$2" > /dev/null
-    local final_val=$(brightnessctl -m | cut -d, -f4 | tr -d '%')
-    
+    local sway_arg="$arg"
+    if [[ "$arg" == *"-"* ]]; then
+        sway_arg="${step:+-$step}"
+    elif [[ "$arg" == *"+"* ]]; then
+        sway_arg="${step:++$step}"
+    fi
+
+    if run_swayosd --brightness "$sway_arg"; then
+        return
+    fi
+
+    # Fallback: brightnessctl + notify-send
+    brightnessctl set "$arg" > /dev/null
+    local final_val
+    final_val=$(brightnessctl -m | cut -d, -f4 | tr -d '%')
+
     notify-send -h string:x-dunst-stack-tag:bri \
                 -h int:value:"$final_val" \
                 "Brightness: $final_val%"
 }
 
-# Function to handle Volume
+# Function to handle Volume & Mic
 volume() {
-    if [ "$2" == "toggle" ]; then
-        wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
-    else
-        wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ "$2"
+    local arg="$2"
+    local step
+    step=$(echo "$arg" | tr -dc '0-9')
+
+    if is_swayosd_running; then
+        local ok=1
+        case "$arg" in
+            toggle)     run_swayosd --output-volume mute-toggle && ok=0 ;;
+            mic-toggle) run_swayosd --input-volume mute-toggle && ok=0 ;;
+            *-*)        run_swayosd --output-volume "-${step:-2}" --max-volume 150 && ok=0 ;;
+            *+*)        run_swayosd --output-volume "+${step:-2}" --max-volume 150 && ok=0 ;;
+        esac
+        if [ "$ok" -eq 0 ]; then
+            pkill -RTMIN+4 dwmblocks 2>/dev/null
+            return
+        fi
     fi
-        
-    # Update dwmblocks (Signal 4)
+
+    # Fallback: wpctl + notify-send
+    if [ "$arg" == "toggle" ]; then
+        wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+    elif [ "$arg" == "mic-toggle" ]; then
+        wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
+        local mic_muted
+        mic_muted=$(wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | grep -o "MUTED")
+        notify-send -u low -h string:x-dunst-stack-tag:mic "Mic: ${mic_muted:+Muted}${mic_muted:-Unmuted}"
+        return
+    else
+        wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ "$arg"
+    fi
+
     pkill -RTMIN+4 dwmblocks 2>/dev/null
-        
-    # Get volume info
+
+    local vol_raw is_muted val
     vol_raw=$(wpctl get-volume @DEFAULT_AUDIO_SINK@)
     is_muted=$(echo "$vol_raw" | grep -o "MUTED")
-        
+
     if [ -n "$is_muted" ]; then
         notify-send -u low -h string:x-dunst-stack-tag:vol "Volume: Muted"
     else
-        # Convert 0.50 to 50 and ensure it's an integer for Dunst
         val=$(echo "$vol_raw" | awk '{printf "%.0f", $2 * 100}')
         notify-send -u low -h string:x-dunst-stack-tag:vol -h int:value:"$val" "Volume: ${val}%"
     fi
@@ -70,6 +120,6 @@ case "$1" in
         slock &
         ;;
     *)
-        echo "Usage: $0 {brightness [+/-value]|volume [+/-value|toggle]|lock}"
+        echo "Usage: $0 {brightness [+/-value|raise|lower]|volume [+/-value|toggle|mic-toggle]|lock}"
         ;;
 esac
