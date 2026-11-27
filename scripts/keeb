@@ -1,0 +1,26 @@
+#!/bin/bash
+
+CONFIG_FILE="$HOME/.config/nauka/keeb.conf"
+mkdir -p "$(dirname "$CONFIG_FILE")"
+
+case "$1" in
+    on)
+        cat <<EOF > "$CONFIG_FILE"
+keyboard_layout us
+keyboard_variant colemak_dh
+EOF
+        sudo systemctl start kanata
+        echo "Keeb ON (colemak_dh + kanata started)"
+        ;;
+    off)
+        cat <<EOF > "$CONFIG_FILE"
+keyboard_layout us
+EOF
+        sudo systemctl stop kanata
+        echo "Keeb OFF (default us + kanata stopped)"
+        ;;
+    *)
+        echo "Usage: $0 {on|off}"
+        exit 1
+        ;;
+esac
