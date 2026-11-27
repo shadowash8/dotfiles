@@ -1,11 +1,11 @@
 {
   "layer": "top",
-  "position": "top",
+  "position": "bottom",
   "height": 30,
-  "margin-top": 8,
+  "margin-top": 0,
   "margin-left": 4,
   "margin-right": 4,
-  "margin-bottom": 0,
+  "margin-bottom": 8,
   "reload_style_on_change": true,
   "modules-left": [
     "custom/user-menu",
@@ -20,6 +20,7 @@
     "battery",
     "backlight",
     "pulseaudio",
+    "bluetooth",
     "network",
     "clock"
   ],
@@ -30,15 +31,16 @@
     "menu-file": "~/.config/waybar/res/user_menu.xml",
     "menu-actions": {
       "user": "foot -H fetch",
-      "home": "thunar $HOME",
-      "documents": "thunar $HOME/documents",
-      "pictures": "thunar $HOME/pictures",
-      "videos": "thunar $HOME/videos",
-      "downloads": "thunar $HOME/downlaods",
-      "music": "thunar $HOME/moosic",
+      "home": "dolphin $HOME",
+      "documents": "dolphin $HOME/Documents",
+      "pictures": "dolphin $HOME/Pictures",
+      "videos": "dolphin $HOME/Videos",
+      "downloads": "dolphin $HOME/Downlaods",
+      "music": "dolphin $HOME/Music",
       "shutdown": "systemctl poweroff",
+      "hibernate": "systemctl hibernate",
       "reboot": "systemctl reboot",
-      "lock": "hyprlock",
+      "lock": "gtklock",
       "suspend": "systemctl suspend"
     }
   },
@@ -110,7 +112,8 @@
     "tooltip-format": "{controller_alias}\t{controller_address}\n\n{num_connections} connected",
     "tooltip-format-connected": "{controller_alias}\t{controller_address}\n\n{num_connections} connected\n\n{device_enumerate}",
     "tooltip-format-enumerate-connected": "{device_alias}\n{device_address}",
-    "tooltip-format-enumerate-connected-battery": "{device_alias}\n{device_address}\n{device_battery_percentage}%"
+    "tooltip-format-enumerate-connected-battery": "{device_alias}\n{device_address}\n{device_battery_percentage}%",
+    "on-click": "$TERMINAL bluetui"
   },
   "battery": {
     "interval": 1,
