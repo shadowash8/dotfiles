@@ -31,5 +31,5 @@ while true; do
         notified_critical=false
     fi
 
-    sleep 1
+    sleep 60
 done
