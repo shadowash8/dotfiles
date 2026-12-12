@@ -1,57 +1,115 @@
 #!/bin/sh
+
 ## hostname
-host=$(hostnamectl hostname)
-
-## os (distro)
-read -r kernel < /proc/sys/kernel/osrelease
-. /etc/os-release
-
-## wm (only if in X11/Wayland session)
-if [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ]; then
-    id=$(xprop -root -notype _NET_SUPPORTING_WM_CHECK 2>/dev/null)
-    id=${id##* }
-    wm=$(xprop -id "$id" -notype -len 100 -f _NET_WM_NAME 8t 2>/dev/null |
-        grep '^_NET_WM_NAME' | cut -d\" -f 2)
-    [ -z "$wm" ] && wm="ashwc"
+if [ -r /etc/hostname ]; then
+    read -r host < /etc/hostname
 else
-    wm="tty"
+    host=$(uname -n)
 fi
 
-## kernel
-ke=$(uname -s -r)
+## os & kernel
+. /etc/os-release
+read -r ostype < /proc/sys/kernel/ostype
+read -r osrelease < /proc/sys/kernel/osrelease
+ke="$ostype $osrelease"
+
+## wm / compositor detection
+get_wm() {
+    # 1. Not in a graphical session
+    if [ -z "$DISPLAY" ] && [ -z "$WAYLAND_DISPLAY" ]; then
+        printf 'tty'
+        return
+    fi
+
+    wm=""
+
+    # 2. Fast path: Wayland compositor-specific environment variables
+    if [ -n "$WAYLAND_DISPLAY" ]; then
+        if [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; then
+            wm="Hyprland"
+        elif [ -n "$SWAYSOCK" ]; then
+            wm="sway"
+        elif [ -n "$NIRI_SOCKET" ]; then
+            wm="niri"
+        elif [ -n "$LABWC_PID" ]; then
+            wm="labwc"
+        elif [ -n "$WAYFIRE_CONFIG_FILE" ]; then
+            wm="wayfire"
+        elif [ -n "$RIVER_INIT_PID" ]; then
+            wm="river"
+        fi
+    fi
+
+    # 3. X11 / Xwayland fallback via xprop
+    if [ -z "$wm" ] && [ -n "$DISPLAY" ] && command -v xprop >/dev/null 2>&1; then
+        id=$(xprop -root -notype _NET_SUPPORTING_WM_CHECK 2>/dev/null)
+        id=${id##* }
+        if [ -n "$id" ]; then
+            prop=$(xprop -id "$id" -notype -len 100 -f _NET_WM_NAME 8t 2>/dev/null)
+            case "$prop" in
+                *_NET_WM_NAME*)
+                    wm=${prop#*\"}
+                    wm=${wm%%\"*}
+                    ;;
+            esac
+        fi
+        # Ignore xwayland-satellite so we can find the real compositor below
+        [ "$wm" = "xwayland-satellite" ] && wm=""
+    fi
+
+    # 4. Pure-shell /proc scan for compositors without custom env vars
+    if [ -z "$wm" ] && [ -n "$WAYLAND_DISPLAY" ]; then
+        for comm in /proc/[0-9]*/comm; do
+            [ -r "$comm" ] || continue
+            read -r proc < "$comm"
+            case "$proc" in
+                niri|sway|Hyprland|wayfire|river|labwc|dwl|cage|weston|kwin_wayland|gnome-shell|mutter|cosmic-comp|hikari|japokwm|newm|vivarium)
+                    wm="$proc"
+                    break
+                    ;;
+            esac
+        done
+    fi
+
+    # 5. XDG desktop fallback (useful for KDE/GNOME/COSMIC if /proc didn't match)
+    if [ -z "$wm" ] && [ -n "$XDG_CURRENT_DESKTOP" ]; then
+        wm=${XDG_CURRENT_DESKTOP%%:*}
+    fi
+
+    printf '%s'
+}
 
 ## uptime
 get_uptime() {
-  # Uptime works by retrieving the data in total seconds and then
-  # converting that data into days, hours and minutes using simple
-  # math.
-  IFS=. read -r s _ </proc/uptime
-  
-  # Convert the uptime from seconds into days, hours and minutes.
-  d=$((s / 60 / 60 / 24))
-  h=$((s / 60 / 60 % 24))
-  m=$((s / 60 % 60))
-  
-  # Only append days, hours and minutes if they're non-zero.
-  case "$d" in [!0]*) uptime="${uptime}${d}d " ;; esac
-  case "$h" in [!0]*) uptime="${uptime}${h}h " ;; esac
-  case "$m" in [!0]*) uptime="${uptime}${m}m " ;; esac
-  
-  echo ${uptime:-0m}
+    IFS=. read -r s _ < /proc/uptime
+    d=$((s / 86400))
+    h=$((s / 3600 % 24))
+    m=$((s / 60 % 60))
+
+    up=""
+    [ "$d" -gt 0 ] && up="${up}${d}d "
+    [ "$h" -gt 0 ] && up="${up}${h}h "
+    [ "$m" -gt 0 ] && up="${up}${m}m "
+
+    if [ -n "$up" ]; then
+        printf '%s' "${up% }"
+    else
+        printf '0m'
+    fi
 }
 
 ## colors
-magenta='\033[35m'
-cyan='\033[36m'
-white='\033[37m'
-reset='\033[0m'
+magenta=$(printf '\033[35m')
+cyan=$(printf '\033[36m')
+white=$(printf '\033[37m')
+reset=$(printf '\033[0m')
 
 ## output
-printf '%b\n' "
+printf '%s\n' "
   ${cyan}os${white} ~ ${PRETTY_NAME}
   ${cyan}ke${white} ~ ${ke}
   ${cyan}sh${white} ~ ${SHELL##*/}
-  ${cyan}wm${white} ~ ${wm}
+  ${cyan}wm${white} ~ $(get_wm)
   ${cyan}up${white} ~ $(get_uptime)
-   \\ (^_^) / welcome to ${magenta}${host}${reset}, ${magenta}ash${reset}
+   \ (^_^) / welcome to ${magenta}${host}${reset}, ${magenta}${USER:-ash}${reset}
 "
