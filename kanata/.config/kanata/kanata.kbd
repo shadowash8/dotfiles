@@ -1,9 +1,8 @@
 ;; defsrc is still necessary
 (defcfg
   process-unmapped-keys true 
-  danger-enable-cmd true
   concurrent-tap-hold     yes
-  allow-hardware-repeat   no
+  allow-hardware-repeat   yes
 )
 
 (defsrc
