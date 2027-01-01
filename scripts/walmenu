@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-FOLDER=~/Pictures/Wallpapers
+FOLDER=~/Pictures/Wallpapers/
 SCRIPT=walup
 
 list_wallpapers_for_rofi() {
@@ -19,7 +19,7 @@ list_wallpapers_for_rofi() {
                 element { orientation: vertical; padding: 10px; } 
                 element-icon { size: 150px; horizontal-align: 0.5; } 
                 element-text { horizontal-align: 0.5; } 
-                listview { columns: 5; lines: 3; spacing: 10px; }')
+                listview { columns: 5; lines: 1; spacing: 10px; }')
 
     [ -z "$CHOICE" ] && exit 0
 
