@@ -13,9 +13,75 @@ read -r ostype < /proc/sys/kernel/ostype
 read -r osrelease < /proc/sys/kernel/osrelease
 ke="$ostype $osrelease"
 
+## cpu (reads first "model name" from /proc/cpuinfo in pure shell)
+get_cpu() {
+    while IFS=: read -r key val; do
+        case "$key" in
+            "model name"*)
+                # Trim leading whitespace and common marketing noise
+                val=${val# }
+                val=${val%% @*}
+                val=${val%% CPU*}
+                printf '%s' "$val"
+                return
+                ;;
+        esac
+    done < /proc/cpuinfo
+}
+
+## memory (parses /proc/meminfo in pure shell, outputs MiB)
+get_mem() {
+    total=""
+    avail=""
+    while IFS=': ' read -r key val _; do
+        case "$key" in
+            MemTotal) total=$val ;;
+            MemAvailable) avail=$val ;;
+        esac
+        [ -n "$total" ] && [ -n "$avail" ] && break
+    done < /proc/meminfo
+
+    if [ -n "$total" ] && [ -n "$avail" ]; then
+        used=$(( (total - avail) / 1024 ))
+        tot=$(( total / 1024 ))
+        printf '%sMiB / %sMiB' "$used" "$tot"
+    fi
+}
+
+## disk usage for /
+get_disk() {
+    # POSIX df -P ensures single-line output per filesystem
+    df -Ph / 2>/dev/null | {
+        read -r _ # skip header
+        read -r _ size used _ pct _
+        [ -n "$size" ] && printf '%s / %s (%s)' "$used" "$size" "$pct"
+    }
+}
+
+## package count (supports major package managers without slow queries)
+get_pkgs() {
+    count=""
+    if [ -d /var/lib/pacman/local ]; then
+        set -- /var/lib/pacman/local/*/desc
+        [ -e "$1" ] && count=$#
+    elif command -v dpkg-query >/dev/null 2>&1; then
+        count=$(dpkg-query -f '.\n' -W 2>/dev/null | wc -l)
+    elif command -v rpm >/dev/null 2>&1; then
+        count=$(rpm -qa 2>/dev/null | wc -l)
+    elif command -v xbps-query >/dev/null 2>&1; then
+        count=$(xbps-query -l 2>/dev/null | wc -l)
+    elif [ -d /var/db/pkg ]; then
+        set -- /var/db/pkg/*/*
+        [ -e "$1" ] && count=$#
+    elif command -v apk >/dev/null 2>&1; then
+        count=$(apk info 2>/dev/null | wc -l)
+    fi
+    # Trim whitespace from wc -l output
+    printf '%s' "${count##* }"
+}
+
 ## wm / compositor detection
 get_wm() {
-    # 1. Not in a graphical session
     if [ -z "$DISPLAY" ] && [ -z "$WAYLAND_DISPLAY" ]; then
         printf 'tty'
         return
@@ -23,7 +89,7 @@ get_wm() {
 
     wm=""
 
-    # 2. Fast path: Wayland compositor-specific environment variables
+    # 1. Compositor-specific env vars
     if [ -n "$WAYLAND_DISPLAY" ]; then
         if [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; then
             wm="Hyprland"
@@ -40,7 +106,7 @@ get_wm() {
         fi
     fi
 
-    # 3. X11 / Xwayland fallback via xprop
+    # 2. X11 / Xwayland fallback via xprop (ignore xwayland-satellite)
     if [ -z "$wm" ] && [ -n "$DISPLAY" ] && command -v xprop >/dev/null 2>&1; then
         id=$(xprop -root -notype _NET_SUPPORTING_WM_CHECK 2>/dev/null)
         id=${id##* }
@@ -53,17 +119,36 @@ get_wm() {
                     ;;
             esac
         fi
-        # Ignore xwayland-satellite so we can find the real compositor below
         [ "$wm" = "xwayland-satellite" ] && wm=""
     fi
 
-    # 4. Pure-shell /proc scan for compositors without custom env vars
+    # 3. Pure-shell /proc scan (filtered to current user's UID)
     if [ -z "$wm" ] && [ -n "$WAYLAND_DISPLAY" ]; then
+        my_uid=""
+        while IFS=':	 ' read -r key val _; do
+            if [ "$key" = "Uid" ]; then
+                my_uid=$val
+                break
+            fi
+        done < /proc/self/status
+
         for comm in /proc/[0-9]*/comm; do
             [ -r "$comm" ] || continue
+            # Check UID ownership via /proc/<pid>/status when available
+            if [ -n "$my_uid" ] && [ -r "${comm%comm}status" ]; then
+                p_uid=""
+                while IFS=':	 ' read -r key val _; do
+                    if [ "$key" = "Uid" ]; then
+                        p_uid=$val
+                        break
+                    fi
+                done < "${comm%comm}status"
+                [ "$p_uid" = "$my_uid" ] || continue
+            fi
+
             read -r proc < "$comm"
             case "$proc" in
-                niri|sway|Hyprland|wayfire|river|labwc|dwl|cage|weston|kwin_wayland|gnome-shell|mutter|cosmic-comp|hikari|japokwm|newm|vivarium)
+                nauka|ashwc|niri|sway|Hyprland|wayfire|river|labwc|dwl|cage|weston|kwin_wayland|gnome-shell|mutter|cosmic-comp|hikari|japokwm|newm|vivarium)
                     wm="$proc"
                     break
                     ;;
@@ -71,12 +156,16 @@ get_wm() {
         done
     fi
 
-    # 5. XDG desktop fallback (useful for KDE/GNOME/COSMIC if /proc didn't match)
-    if [ -z "$wm" ] && [ -n "$XDG_CURRENT_DESKTOP" ]; then
-        wm=${XDG_CURRENT_DESKTOP%%:*}
+    # 4. XDG / session env fallback
+    if [ -z "$wm" ]; then
+        if [ -n "$XDG_CURRENT_DESKTOP" ]; then
+            wm=${XDG_CURRENT_DESKTOP%%:*}
+        elif [ -n "$DESKTOP_SESSION" ]; then
+            wm=${DESKTOP_SESSION##*/}
+        fi
     fi
 
-    printf '%s'
+    printf '%s' "${wm:-ashwc}"
 }
 
 ## uptime
@@ -98,11 +187,21 @@ get_uptime() {
     fi
 }
 
+## terminal color palette blocks
+get_palette() {
+    for i in 1 2 3 4 5 6; do
+        printf '\033[3%sm● ' "$i"
+    done
+    printf '\033[0m'
+}
+
 ## colors
 magenta=$(printf '\033[35m')
 cyan=$(printf '\033[36m')
 white=$(printf '\033[37m')
 reset=$(printf '\033[0m')
+
+pkgs=$(get_pkgs)
 
 ## output
 printf '%s\n' "
@@ -111,5 +210,11 @@ printf '%s\n' "
   ${cyan}sh${white} ~ ${SHELL##*/}
   ${cyan}wm${white} ~ $(get_wm)
   ${cyan}up${white} ~ $(get_uptime)
+  ${cyan}cp${white} ~ $(get_cpu)
+  ${cyan}mm${white} ~ $(get_mem)
+  ${cyan}dk${white} ~ $(get_disk)${pkgs:+
+  ${cyan}pk${white} ~ ${pkgs}}
+  ${cyan}pl${white} ~ $(get_palette)
+
    \ (^_^) / welcome to ${magenta}${host}${reset}, ${magenta}${USER:-ash}${reset}
 "
